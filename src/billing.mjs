@@ -14,18 +14,24 @@ export class Billing {
 
   priceFor(tool) { return this.prices[tool] || null; }
 
-  meter(agent, tool, verdict) {
-    if (!this.enabled || verdict !== "ALLOW") return null;
+  meter(agent, tool, verdict, beforeCommit) {
+    if (!this.enabled || verdict !== "ALLOW") {
+      beforeCommit?.(null);
+      return null;
+    }
     const month = new Date().toISOString().slice(0, 7);
-    let u = this.usage.get(agent);
-    if (!u || u.month !== month) { u = { month, calls: 0, billable: 0 }; this.usage.set(agent, u); }
+    const current = this.usage.get(agent);
+    const u = current?.month === month ? { ...current } : { month, calls: 0, billable: 0 };
     u.calls += 1;
     const price = this.priceFor(tool);
-    if (price && u.calls > this.freeTier.callsPerMonth) {
-      u.billable += 1;
-      return { charged: price.amount, currency: this.currency, tool };
-    }
-    return { charged: "0", currency: this.currency, tool, note: "free-tier" };
+    const billable = price && u.calls > this.freeTier.callsPerMonth;
+    if (billable) u.billable += 1;
+    const charge = billable
+      ? { charged: price.amount, currency: this.currency, tool }
+      : { charged: "0", currency: this.currency, tool, note: "free-tier" };
+    beforeCommit?.(charge);
+    this.usage.set(agent, u);
+    return charge;
   }
 
   statement(agent) {

@@ -19,8 +19,8 @@ import { createShield, OUTBOUND_POLICIES } from "../src/shield.mjs";
 import { createProxyHandler } from "../src/proxy.mjs";
 import { startStdio } from "../src/mcp/server.mjs";
 
-const VERSION = "0.2.2";
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const VERSION = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8")).version;
 const BUNDLED_FEED = join(__dirname, "..", "feed", "iocs.json");
 
 function loadFeed(path) {
@@ -91,7 +91,8 @@ try {
   outbound     --outbound-policy block|redact|log      (default: redact)
   proxy limits --max-body-bytes N | --upstream-timeout-ms N | --allow-methods "m1,m2" | "*"
                --trust-proxy                             (honor X-Forwarded-For)
-  admin        --admin-token SECRET | UTA_SHIELD_ADMIN  (enable authenticated /audit; disabled otherwise)`);
+  admin        --admin-token SECRET | UTA_SHIELD_ADMIN  (enable authenticated /audit; disabled otherwise)
+  signed audit --audit-signing-key-file PATH [--audit-file PATH] (Ed25519 PEM; audit private by default)`);
         process.exit(2);
       }
       const port = Number(arg("--port", process.argv) || 8787);
@@ -166,11 +167,23 @@ try {
         process.exit(2);
       }
 
+      const auditKeyPath = arg("--audit-signing-key-file", process.argv);
+      const auditPath = arg("--audit-file", process.argv);
+      if ((process.argv.includes("--audit-signing-key-file") && (!auditKeyPath || auditKeyPath.startsWith("--"))) ||
+          (process.argv.includes("--audit-file") && (!auditPath || auditPath.startsWith("--")))) {
+        throw new Error("audit options require a file path");
+      }
+      if (auditKeyPath && auditPath && resolve(auditKeyPath) === resolve(auditPath)) {
+        throw new Error("the audit log must not be the private-key file");
+      }
+      const signingKey = auditKeyPath ? readFileSync(resolve(auditKeyPath)) : null;
       const shield = createShield({
         feed,
         requireIdentity,
         identity: { keys, acl, aclDenyUnlisted },
         outboundPolicy: policyRaw,
+        version: VERSION,
+        audit: { signingKey, file: auditPath ? resolve(auditPath) : null },
         dlp: { enabled: !process.argv.includes("--no-dlp") },
         billing: { enabled: true, prices: { "*": { amount: "0.001", unit: "per-call" } } }
       });
@@ -191,11 +204,12 @@ try {
         try { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); } catch { /* socket gone */ }
       });
       server.listen(port, () => {
+        const listeningPort = server.address().port;
         console.error(`uta-shield v${VERSION} → wrapping ${upstream}`);
-        console.error(`  proxy     http://localhost:${port}/  (point your agents here)`);
-        console.error(`  health    http://localhost:${port}/health`);
-        console.error(`  pricing   http://localhost:${port}/pricing  (x402-ready manifest)`);
-        console.error(`  audit     ${adminToken ? `http://localhost:${port}/audit  (GET + x-uta-admin; AUTHENTICATED)` : "DISABLED — /audit returns 404 until you start with --admin-token (or UTA_SHIELD_ADMIN)"}`);
+        console.error(`  proxy     http://localhost:${listeningPort}/  (point your agents here)`);
+        console.error(`  health    http://localhost:${listeningPort}/health`);
+        console.error(`  pricing   http://localhost:${listeningPort}/pricing  (x402-ready manifest)`);
+        console.error(`  audit     ${adminToken ? `http://localhost:${listeningPort}/audit  (GET + x-uta-admin; AUTHENTICATED)` : "DISABLED — /audit returns 404 until you start with --admin-token (or UTA_SHIELD_ADMIN)"}`);
         console.error(`  identity  ${keys ? `hmac-verified (${Object.keys(keys).length} agent key(s))${acl ? ` · ACL: ${Object.keys(acl).length} agent(s)${aclDenyUnlisted ? " · deny-unlisted (strict)" : ""}` : ""}` : (allowAnonymous ? "declared/anonymous (explicit opt-out)" : "declared required (--require-identity)")}`);
         console.error(`  outbound  policy=${policyRaw} · body≤${maxBodyBytes}B · upstream timeout ${upstreamTimeoutMs}ms · methods ${allowMethods === "*" ? "any" : (allowMethods ? allowMethods.join(",") : "default set")}`);
       });

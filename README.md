@@ -35,6 +35,42 @@ npx uta-shield wrap --upstream http://localhost:3001 --port 8787 --keys-file key
 node demo/run-demo.mjs
 ```
 
+## Signed audit decisions (opt-in)
+
+Run the HTTP proxy with a **separate Ed25519 private key** and an optional
+private local JSONL destination. These are operator files, not agent keys:
+
+```sh
+umask 077
+openssl genpkey -algorithm Ed25519 -out audit-private.pem
+openssl pkey -in audit-private.pem -pubout -out audit-public.pem
+uta-shield wrap --upstream http://127.0.0.1:3001 --keys-file agent-keys.json \
+  --audit-signing-key-file audit-private.pem --audit-file decisions.jsonl
+```
+
+Share only `audit-public.pem` over a trusted channel. Verify a parsed row with
+`verifyAuditRecord(row, trustedPublicKeyPem)` from `uta-shield`.
+Each signed row contains the schema, algorithm, signing key fingerprint, stream ID,
+sequence, timestamp, verdict and existing audit metadata. The signing input is
+UTF-8: `uta-shield.audit.v1` followed by a newline and the JSON record without
+`signature` (object keys sorted recursively; array order preserved). The SHA-256
+key ID uses the DER-encoded SPKI. The signature is unpadded base64url.
+
+The proxy generates `x-uta-request-id` per HTTP POST and passes it upstream for
+allowed calls. The same ID appears on the corresponding audit rows. It is a
+correlation ID, **not** an idempotency key. Raw request bodies and signing
+keys are not exported in the audit log. `/audit` remains authenticated when
+enabled and disabled otherwise. Without `--audit-file`, records are in memory
+only. Signed mode with a file synchronizes each write before advancing. If an
+inbound audit write fails, the proxy returns 503 before dispatch. A later
+outbound audit failure can return 503 **after** an upstream action ran; do not
+retry a side-effecting call without an independent idempotency guarantee.
+
+Signatures detect edits to individual records. They do not prove that the log
+is complete, that upstream work succeeded, or that a charge settled. Keep
+billing, retry/idempotency and log retention separate. No signing behavior is
+enabled until the operator supplies a key.
+
 ## Verified identity (v0.2.0, ACL strict mode v0.2.2)
 
 Identity is no longer declared-only. Agents present three headers:

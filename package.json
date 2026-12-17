@@ -1,6 +1,6 @@
 {
   "name": "uta-shield",
-  "version": "0.3.0",
+  "version": "0.3.1-rc.1",
   "mcpName": "io.github.eddyflores100-lang/uta-shield",
   "description": "Provider-side MCP firewall: identity, threat-intel, barter, rate limits, DLP, audit.",
   "license": "SEE LICENSE IN LICENSE",

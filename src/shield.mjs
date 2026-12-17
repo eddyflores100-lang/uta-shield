@@ -45,7 +45,8 @@ export function createShield(options = {}) {
     try { return JSON.stringify(args); } catch { return String(args); }
   }
 
-  function gateIn({ headers = {}, tool = null, args = null, ip = null, rawBody = null } = {}) {
+  function gateIn({ headers = {}, tool = null, args = null, ip = null, rawBody = null, requestId = null } = {}) {
+    const record = event => audit.log({ ...event, phase: "inbound", ...(requestId ? { request_id: requestId } : {}) });
     const t0 = Date.now();
     const argsText = stringifyArgs(args);
 
@@ -57,13 +58,13 @@ export function createShield(options = {}) {
       bodyHash: rawBody == null ? null : bodyDigest(rawBody)
     });
     if (!id.ok) {
-      audit.log({ verdict: id.verdict, agent: id.agent ?? null, ip, tool, reason: id.reason });
+      record({ verdict: id.verdict, agent: id.agent ?? null, ip, tool, reason: id.reason });
       return { verdict: id.verdict, agent: id.agent ?? null, verified: id.verified, reason: id.reason, hits: [] };
     }
 
     // Layer 1b — per-tool authorization (ACL), for agents listed in the ACL map
     if (tool && opts.identity.acl && !agentAllowed(opts.identity.acl, id.agent, tool, { denyUnlisted: !!opts.identity.aclDenyUnlisted })) {
-      audit.log({ verdict: "REJECT_FORBIDDEN", agent: id.agent, ip, tool, reason: `tool "${tool}" not authorized for this agent by ACL` });
+      record({ verdict: "REJECT_FORBIDDEN", agent: id.agent, ip, tool, reason: `tool "${tool}" not authorized for this agent by ACL` });
       return { verdict: "REJECT_FORBIDDEN", agent: id.agent, verified: id.verified, reason: "tool not authorized by ACL", hits: [] };
     }
 
@@ -72,7 +73,7 @@ export function createShield(options = {}) {
     if (opts.feed && argsText) {
       intel = opts.feed.screenText(argsText);
       if (intel.hits.length) {
-        audit.log({
+        record({
           verdict: "BLOCK_INTEL", agent: id.agent, ip, tool,
           reason: "IOC match in tool-call arguments",
           findings: intel.hits.map(h => ({ type: h.candidate_type, value: h.query, how: h.how, campaign: h.campaign.id }))
@@ -89,23 +90,22 @@ export function createShield(options = {}) {
     if (entries.length) {
       const r = rl.takeMulti(entries);
       if (!r.ok) {
-        audit.log({ verdict: "RATE_LIMITED", agent: id.agent, ip, tool, reason: `retry in ${r.retryAfterMs}ms (bucket ${r.key || "?"})` });
+        record({ verdict: "RATE_LIMITED", agent: id.agent, ip, tool, reason: `retry in ${r.retryAfterMs}ms (bucket ${r.key || "?"})` });
         return { verdict: "RATE_LIMITED", agent: id.agent, verified: id.verified, retryAfterMs: r.retryAfterMs, hits: [] };
       }
     }
 
     // Layer 5 — metering (billable only on ALLOW*)
-    const charge = billing.meter(id.agent, tool || "unknown", "ALLOW");
-
-    audit.log({
+    const charge = billing.meter(id.agent, tool || "unknown", "ALLOW", value => record({
       verdict: id.verdict, agent: id.agent, ip, tool,
       reason: id.verified ? "HMAC-verified; passed ACL + intel + rate gates" : "passed intel + rate gates",
-      intel_scanned: intel.scanned, charge, latency_ms: Date.now() - t0
-    });
+      intel_scanned: intel.scanned, charge: value, latency_ms: Date.now() - t0
+    }));
     return { verdict: id.verdict, agent: id.agent, verified: id.verified, charge, hits: [] };
   }
 
-  function gateOut({ text = "", json = null, agent = null, tool = null } = {}) {
+  function gateOut({ text = "", json = null, agent = null, tool = null, requestId = null } = {}) {
+    const record = event => audit.log({ ...event, phase: "outbound", ...(requestId ? { request_id: requestId } : {}) });
     const result = {
       policy: opts.outboundPolicy,
       intel: { scanned: 0, hits: [] },
@@ -137,7 +137,7 @@ export function createShield(options = {}) {
         message: "response blocked by uta-shield: known-bad indicator in upstream response",
         data: { verdict: "OUT_BLOCKED", hits: evidence() }
       };
-      audit.log({ verdict: "OUT_BLOCKED", agent, tool, reason: "policy=block: response withheld", findings: evidence() });
+      record({ verdict: "OUT_BLOCKED", agent, tool, reason: "policy=block: response withheld", findings: evidence() });
       return result;
     }
 
@@ -179,7 +179,7 @@ export function createShield(options = {}) {
     // did — no recomputation, no drift between layers.
     result.verdict = verdict;
 
-    audit.log({ verdict, agent, tool, reason, findings: evidence(), redacted: result.redacted, dlp: result.dlp });
+    record({ verdict, agent, tool, reason, findings: evidence(), redacted: result.redacted, dlp: result.dlp });
     return result;
   }
 

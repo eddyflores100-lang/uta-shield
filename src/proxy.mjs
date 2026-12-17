@@ -21,7 +21,7 @@
 //     (out.verdict) — policy=log now correctly reports OUTBOUND_INTEL instead
 //     of a recomputed (and wrong) OUT_REDACTED/OUT_OK.
 
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 
 const DEFAULT_METHODS = ["initialize", "notifications/initialized", "ping", "tools/list", "tools/call"];
 
@@ -61,7 +61,7 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
     return ra.replace(/^::ffff:/, "");
   }
 
-  return async function handler(req, res) {
+  async function handle(req, res) {
     // ── management endpoints (GET) ──
     // /health and /pricing: read-only posture metadata, safe to expose.
     // /audit: OPERATOR TELEMETRY — authenticated or disabled (v0.2.1).
@@ -105,10 +105,14 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
     // need it before the gateIn section runs.
     const ip = clientIp(req);
 
+    const requestId = randomUUID();
+    res.setHeader("x-uta-request-id", requestId);
+    const record = event => shield.audit.log({ ...event, phase: "proxy", request_id: requestId });
+
     // ── request body: hard size limit (declared + streamed) ──
     const declaredLen = Number(req.headers["content-length"] || 0);
     if (declaredLen > lim.maxBodyBytes) {
-      shield.audit.log({ verdict: "BODY_TOO_LARGE", ip, tool: req.url === "/" ? null : req.url, reason: `declared content-length ${declaredLen} > limit ${lim.maxBodyBytes}` });
+      record({ verdict: "BODY_TOO_LARGE", ip, reason: `declared content-length ${declaredLen} > limit ${lim.maxBodyBytes}` });
       return json(res, 413, { jsonrpc: "2.0", id: null, error: { code: -32008, message: `request body too large (limit ${lim.maxBodyBytes} bytes)` } }, { "x-uta-shield": "BODY_TOO_LARGE" });
     }
     const chunks = [];
@@ -123,7 +127,7 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
       // destroying the socket before the response is flushed would surface
       // as ECONNRESET instead of a clean 413. Socket dies on "finish".
       res.once("finish", () => req.destroy());
-      shield.audit.log({ verdict: "BODY_TOO_LARGE", ip, reason: `streamed body exceeded ${lim.maxBodyBytes} bytes mid-read (content-length absent or false)` });
+      record({ verdict: "BODY_TOO_LARGE", ip, reason: `streamed body exceeded ${lim.maxBodyBytes} bytes mid-read (content-length absent or false)` });
       return json(res, 413, { jsonrpc: "2.0", id: null, error: { code: -32008, message: `request body too large (limit ${lim.maxBodyBytes} bytes)` } }, { "x-uta-shield": "BODY_TOO_LARGE" });
     }
     const rawBody = Buffer.concat(chunks).toString("utf8");
@@ -131,6 +135,7 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
     let body;
     try { body = JSON.parse(rawBody); }
     catch {
+      record({ verdict: "PARSE_ERROR", ip });
       return json(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
     }
 
@@ -139,6 +144,7 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
 
     // ── MCP method policy ──
     if (allowed && method && !allowed.has(method)) {
+      record({ verdict: "METHOD_DENIED", ip });
       return json(res, 403, { jsonrpc: "2.0", id, error: { code: -32601, message: `method not permitted by uta-shield policy: ${method}` } }, { "x-uta-shield": "METHOD_DENIED" });
     }
 
@@ -148,9 +154,10 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
     // ── gateIn (identity → ACL → intel → rate limit) ──
     let gate;
     try {
-      gate = shield.gateIn({ headers: req.headers, tool, args: isCall ? body?.params?.arguments : null, ip, rawBody });
+      gate = shield.gateIn({ headers: req.headers, tool, args: isCall ? body?.params?.arguments : null, ip, rawBody, requestId });
     } catch (e) {
-      shield.audit.log({ verdict: "PROXY_ERROR", tool, ip, reason: `gateIn threw: ${String(e?.message || e).slice(0, 200)}` });
+      if (e?.code === "UTA_AUDIT_UNAVAILABLE") throw e;
+      record({ verdict: "PROXY_ERROR", tool, ip, reason: `gateIn threw: ${String(e?.message || e).slice(0, 200)}` });
       return json(res, 500, { jsonrpc: "2.0", id, error: { code: -32000, message: "internal error" } });
     }
 
@@ -176,13 +183,14 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
         headers: {
           "content-type": "application/json",
           "x-uta-shield-agent": gate.agent || "anonymous",
-          "x-uta-shield-verdict": gate.verdict
+          "x-uta-shield-verdict": gate.verdict,
+          "x-uta-request-id": requestId
         },
         body: rawBody,
         signal: AbortSignal.timeout(lim.upstreamTimeoutMs)
       });
       const text = await r.text();
-      const out = shield.gateOut({ text, agent: gate.agent, tool });
+      const out = shield.gateOut({ text, agent: gate.agent, tool, requestId });
 
       if (out.blocked) {
         return json(res, 403, { jsonrpc: "2.0", id, error: out.error }, { "x-uta-shield": "OUT_BLOCKED" });
@@ -195,10 +203,23 @@ export function createProxyHandler({ shield, upstream, limits = {}, allowMethods
       });
       return res.end(out.text);
     } catch (e) {
+      if (e?.code === "UTA_AUDIT_UNAVAILABLE") throw e;
       const timedOut = e?.name === "TimeoutError" || e?.name === "AbortError";
-      shield.audit.log({ verdict: "UPSTREAM_ERROR", agent: gate.agent ?? null, ip, tool, reason: timedOut ? `upstream timeout after ${lim.upstreamTimeoutMs}ms` : "upstream unreachable" });
+      record({ verdict: "UPSTREAM_ERROR", agent: gate.agent ?? null, ip, tool, reason: timedOut ? `upstream timeout after ${lim.upstreamTimeoutMs}ms` : "upstream unreachable" });
       const message = timedOut ? `upstream timeout after ${lim.upstreamTimeoutMs}ms` : "upstream unreachable";
       return json(res, timedOut ? 504 : 502, { jsonrpc: "2.0", id, error: { code: -32000, message } });
+    }
+  }
+
+  return async function handler(req, res) {
+    try { await handle(req, res); }
+    catch (error) {
+      if (res.headersSent || res.destroyed) { res.destroy(); return; }
+      const unavailable = error?.code === "UTA_AUDIT_UNAVAILABLE";
+      return json(res, unavailable ? 503 : 500, {
+        jsonrpc: "2.0", id: null,
+        error: { code: -32000, message: unavailable ? "audit unavailable" : "internal error" }
+      });
     }
   };
 }
