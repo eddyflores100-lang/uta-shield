@@ -1,0 +1,11 @@
+PASS bare first call: HTTP 200, effect delta 1, upstream call delta 1
+PASS bare replay repeats effect (known limit): HTTP 200, effect delta 1, upstream call delta 1
+PASS tampered body denied: HTTP 401, effect delta 0, upstream call delta 0
+PASS revoked ACL with still-valid signature: HTTP 403, effect delta 0, upstream call delta 0
+PASS guarded first call: HTTP 200, effect delta 1, upstream call delta 1
+PASS guarded replay: HTTP 200, effect delta 0, upstream call delta 1
+PASS tampered body denied: HTTP 401, effect delta 0, upstream call delta 0
+PASS same operation ID different payload: HTTP 409, effect delta 0, upstream call delta 1
+PASS new operation ID: HTTP 200, effect delta 1, upstream call delta 1
+PASS revoked ACL with still-valid signature: HTTP 403, effect delta 0, upstream call delta 0
+All 10 synthetic observations matched. Bare replay is a measured limitation, not a conformance pass for idempotency.

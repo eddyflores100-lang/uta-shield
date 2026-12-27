@@ -1,0 +1,13 @@
+{
+  "commit": "e31cbd81bc62fa1e4439eb4d0f581752fdbd771d",
+  "files": {
+    "src/audit.mjs": "b5e18a843c038439c1f69b9fccc7a62ff04ec3bd",
+    "src/billing.mjs": "71d3a7bf55e8046391c92a83befe4c9ec28b58a6",
+    "src/dlp.mjs": "ad60195500e4ca645a278b495920ad9a868d668c",
+    "src/feed.mjs": "d29d48f03dc02b8e179d789dce1d51055e0ac59f",
+    "src/identity.mjs": "e6e53ac8cdd73422d55b6614e401dad5c8827a7a",
+    "src/proxy.mjs": "0b25c8e889016153457fc5b1eed665559aa5bff3",
+    "src/ratelimit.mjs": "c5ff517c02da90820100a192c97d4da10253ce89",
+    "src/shield.mjs": "5a01784bcb9261839f0b32985cad70e1315c741e"
+  }
+}
